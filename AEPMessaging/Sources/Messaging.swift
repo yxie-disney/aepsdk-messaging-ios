@@ -363,9 +363,35 @@ public class Messaging: NSObject, Extension {
             return
         }
 
-        // Handle batched live activity push-to-start token event
+        // handle live activity push-to-start token event
         if event.isLiveActivityPushToStartTokenEvent {
-            handleBatchedPushToStartTokenEvent(event, edgeIdentitySharedState: edgeIdentitySharedState)
+            guard let token = event.liveActivityPushToStartToken, !token.isEmpty else {
+                Log.warning(label: MessagingConstants.LOG_TAG, "Unable to process Live Activity push-to-start event (\(event.id.uuidString)) because a valid token could not be found in the event or token is empty.")
+                return
+            }
+            guard let attributeType = event.liveActivityAttributeType, !attributeType.isEmpty else {
+                Log.warning(label: MessagingConstants.LOG_TAG, "Unable to process Live Activity push-to-start event (\(event.id.uuidString)) because a valid attribute type could not be found in the event or was empty.")
+                return
+            }
+
+            // Update the push to start token store and update the Messaging shared state.
+            let pushToStartToken = LiveActivity.PushToStartToken(firstIssued: event.timestamp, token: token)
+            let didChange = stateManager.pushToStartTokenStore.set(pushToStartToken, id: attributeType)
+            if !didChange {
+                Log.debug(label: MessagingConstants.LOG_TAG, "Skipping publishing push-to-start token because unchanged: \(pushToStartToken)")
+                return
+            }
+            runtime.createSharedState(data: stateManager.buildMessagingSharedState(), event: event)
+
+            // Get all current push to start tokens to send to profile
+            let tokenMap = stateManager.pushToStartTokenStore.all()
+
+            // Don't block shared state from being published because of ECID; check after
+            guard let ecid = retrieveECID(from: edgeIdentitySharedState) else {
+                Log.warning(label: MessagingConstants.LOG_TAG, "Unable to process event (\(event.id.uuidString)) because the ECID is not available.")
+                return
+            }
+            sendLiveActivityPushToStartTokens(ecid: ecid, tokenMap: tokenMap, event: event)
         }
 
         // handle push interaction event
@@ -436,50 +462,6 @@ public class Messaging: NSObject, Extension {
         }
 
         return ecid
-    }
-
-    /// Processes a batched push-to-start token event from the Live Activity API layer.
-    ///
-    /// This method validates and stores each token in the batch, updates shared state if there are changes,
-    /// and sends all current tokens to Edge.
-    ///
-    /// - Parameters:
-    ///   - event: The event containing the batched push-to-start tokens.
-    ///   - edgeIdentitySharedState: The shared state from Edge Identity containing the ECID.
-    private func handleBatchedPushToStartTokenEvent(_ event: Event, edgeIdentitySharedState: [AnyHashable: Any]) {
-        guard let batchedTokens = event.liveActivityBatchedPushToStartTokens, !batchedTokens.isEmpty else {
-            Log.warning(label: MessagingConstants.LOG_TAG, "Unable to process Live Activity push-to-start event (\(event.id.uuidString)): no tokens found.")
-            return
-        }
-
-        Log.debug(label: MessagingConstants.LOG_TAG, "Processing push-to-start tokens (\(batchedTokens.count) types)")
-
-        // Process each token in the batch and track if any were new/changed
-        let hasChanges = batchedTokens.reduce(into: false) { hasChanges, tokenData in
-            guard let token = tokenData[MessagingConstants.XDM.Push.TOKEN], !token.isEmpty,
-                  let attributeType = tokenData[MessagingConstants.Event.Data.Key.LiveActivity.ATTRIBUTE_TYPE], !attributeType.isEmpty
-            else {
-                return
-            }
-            let pushToStartToken = LiveActivity.PushToStartToken(firstIssued: event.timestamp, token: token)
-            let didChange = stateManager.pushToStartTokenStore.set(pushToStartToken, id: attributeType)
-            hasChanges = hasChanges || didChange
-        }
-
-        guard hasChanges else {
-            Log.debug(label: MessagingConstants.LOG_TAG, "No new tokens in batch")
-            return
-        }
-
-        runtime.createSharedState(data: stateManager.buildMessagingSharedState(), event: event)
-
-        // Get all current tokens and send them to Edge
-        let tokenMap = stateManager.pushToStartTokenStore.all()
-        guard let ecid = retrieveECID(from: edgeIdentitySharedState) else {
-            Log.warning(label: MessagingConstants.LOG_TAG, "Unable to process event (\(event.id.uuidString)) because the ECID is not available.")
-            return
-        }
-        sendLiveActivityPushToStartTokens(ecid: ecid, tokenMap: tokenMap, event: event)
     }
 
     /// Creates a shared state for the messaging extension with the provided push token.

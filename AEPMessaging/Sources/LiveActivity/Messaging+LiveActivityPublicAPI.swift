@@ -17,6 +17,7 @@
 import AEPCore
 import AEPMessagingLiveActivity
 import AEPServices
+import Foundation
 
 // Extension for Messaging class for Live Activity public APIs
 @available(iOS 16.1, *)
@@ -32,14 +33,6 @@ public extension Messaging {
     /// Coordinates Live Activity type exclusive registration to prevent concurrent duplicate
     /// calls to `registerLiveActivity` for the same `attributeType`.
     private static let registrationCoordinator = LiveActivityRegistrationCoordinator()
-    
-    /// Collector for batching push-to-start tokens before dispatch.
-    /// When multiple Live Activity types are registered, their tokens are collected and
-    /// dispatched together in a single event after a short delay.
-    @available(iOS 17.2, *)
-    private static let batchTokenCollector = LiveActivityBatchTokenCollector { tokens in
-        dispatchBatchedPushToStartTokens(tokens: tokens)
-    }
 
     /// Represents the registration state of a Live Activity type.
     private enum RegistrationState {
@@ -90,34 +83,19 @@ public extension Messaging {
             }
         }
     }
-    
-    /// Registers multiple Live Activity types with the Adobe Experience Platform SDK.
-    ///
-    /// Call this method at app launch to enable the SDK to:
-    /// - Automatically collect push-to-start tokens (iOS 17.2+) allowing remote Live Activity creation
-    /// - Collect update tokens for sending real-time updates to active Live Activities
-    /// - Track Live Activity lifecycle events (start, update, end)
-    ///
-    /// - Parameter types: An array of Live Activity types conforming to ``LiveActivityAttributes``.
-    ///
-    /// ## Example
-    /// ```swift
-    /// Messaging.registerLiveActivities([
-    ///     OrderTrackingAttributes.self,
-    ///     DeliveryStatusAttributes.self,
-    ///     GameScoreAttributes.self
-    /// ])
-    /// ```
-    static func registerLiveActivities(_ types: [any LiveActivityAttributes.Type]) {
-        for type in types {
-            registerLiveActivity(type)
-        }
-    }
 
-    /// Registers a single Live Activity type with the Adobe Experience Platform SDK.
+    /// Registers a Live Activity type with the Adobe Experience Platform SDK.
+    ///
+    /// When called, this method enables the SDK to:
+    /// - Automatically collect push-to-start tokens for devices running iOS 17.2 or later
+    /// - Manage the complete lifecycle of Live Activities including:
+    ///   - Automatically collect the generated Live Activity update token
+    ///   - Monitor state transitions (start, update, end)
+    ///   - Event tracking for the registered activity type
     ///
     /// - Parameter type: The Live Activity type that conforms to the ``LiveActivityAttributes`` protocol.
-    private static func registerLiveActivity<T: LiveActivityAttributes>(_: T.Type) {
+    ///                   This type defines the structure and content of your Live Activity.
+    static func registerLiveActivity<T: LiveActivityAttributes>(_: T.Type) {
         let attributeType = T.attributeType
 
         Task {
@@ -204,7 +182,7 @@ public extension Messaging {
 
             for await tokenData in Activity<T>.pushToStartTokenUpdates {
                 let tokenHex = tokenData.hexEncodedString
-                await batchTokenCollector.collectToken(attributeType: attributeType, token: tokenHex)
+                dispatchPushToStartTokenEvent(attributeType: attributeType, token: tokenHex)
             }
         }
     }
@@ -277,41 +255,31 @@ public extension Messaging {
             }
         }
     }
-    
-    /// Dispatches a single event containing multiple push-to-start tokens.
+
+    /// Dispatches an event indicating that a Live Activity push-to-start token has been received.
     ///
-    /// This method is called by the `batchTokenCollector` after collecting tokens from
-    /// multiple Live Activity types. It dispatches a single batched event containing
-    /// all collected tokens, reducing the number of Edge events.
+    /// This method constructs and dispatches an event to Messaging extension that represents
+    /// the push-to-start token and associated details for a specific Live Activity type.
     ///
-    /// - Parameter tokens: Dictionary mapping attribute type names to their push-to-start tokens
-    @available(iOS 17.2, *)
-    fileprivate static func dispatchBatchedPushToStartTokens(tokens: [String: String]) {
-        guard !tokens.isEmpty else { return }
-        
+    /// - Parameters:
+    ///   - attributeType: A unique string identifier representing the ``LiveActivityAttributes`` type associated with the Live Activity.
+    ///   - token: A `String` representing the push-to-start token for the Live Activity.
+    private static func dispatchPushToStartTokenEvent(attributeType: String, token: String) {
         Log.debug(label: MessagingConstants.LOG_TAG,
                   """
-                  Dispatching batched Live Activity push-to-start tokens.
-                  Types: \(tokens.keys.sorted().joined(separator: ", "))
-                  Count: \(tokens.count)
+                  Dispatching Live Activity push-to-start token event.
+                  Token: \(token)
+                  Type: \(attributeType)
                   """)
-        
-        // Convert to array format for event data
-        let tokensArray = tokens.map { attributeType, token in
-            [
-                MessagingConstants.Event.Data.Key.LiveActivity.ATTRIBUTE_TYPE: attributeType,
-                MessagingConstants.XDM.Push.TOKEN: token
-            ]
-        }
-        
-        // Dispatch as a batched event
-        let eventName = "\(MessagingConstants.Event.Name.LiveActivity.PUSH_TO_START) (Batched)"
+
+        let eventName = "\(MessagingConstants.Event.Name.LiveActivity.PUSH_TO_START) (\(attributeType))"
         let event = Event(name: eventName,
                           type: EventType.messaging,
                           source: EventSource.requestContent,
                           data: [
                               MessagingConstants.Event.Data.Key.LiveActivity.PUSH_TO_START_TOKEN: true,
-                              MessagingConstants.Event.Data.Key.LiveActivity.BATCHED_PUSH_TO_START_TOKENS: tokensArray
+                              MessagingConstants.XDM.Push.TOKEN: token,
+                              MessagingConstants.Event.Data.Key.LiveActivity.ATTRIBUTE_TYPE: attributeType
                           ])
         MobileCore.dispatch(event: event)
     }

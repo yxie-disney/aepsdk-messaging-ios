@@ -44,11 +44,11 @@ class LiveActivityTests: XCTestCase, AnyCodableAsserts {
     // MARK: - PushToStartTokens Tests
 
     func test_LiveActivity_PushToStart_Happy() {
-        // create and dispatch batched event
+        // create and dispatch event
         let event = createPushToStartEvent(token: PUSH_TO_START_TOKEN, attributeType: ATTRIBUTE_TYPE)
         simulateEventWithSharedStates(event)
 
-        // verify edge event and shared state (batching happens at API layer, so no delay needed here)
+        // verify edge event and shared state
         verifyPushToStartEdgeEvent(token: PUSH_TO_START_TOKEN, attributeType: ATTRIBUTE_TYPE)
         verifyPushToStartSharedState(token: PUSH_TO_START_TOKEN, attributeType: ATTRIBUTE_TYPE)
     }
@@ -59,21 +59,21 @@ class LiveActivityTests: XCTestCase, AnyCodableAsserts {
         let attributeType1 = ATTRIBUTE_TYPE
         let attributeType2 = "TestLiveActivityAttributes2"
 
-        // Dispatch a single batched event with multiple tokens
-        // (batching now happens at the API layer before dispatch)
-        let event = createBatchedPushToStartEvent(tokens: [
-            (token: token1, attributeType: attributeType1),
-            (token: token2, attributeType: attributeType2)
-        ])
-        simulateEventWithSharedStates(event)
+        // dispatch event with token 1 and attributeType1
+        let event1 = createPushToStartEvent(token: token1, attributeType: attributeType1)
+        simulateEventWithSharedStates(event1)
 
-        // Both tokens are sent in a single edge event
-        XCTAssertEqual(1, mockRuntime.dispatchedEvents.count)
-        let edgeEvent = mockRuntime.dispatchedEvents[0]
-        XCTAssertEqual(EventType.edge, edgeEvent.type)
-        XCTAssertEqual(EventSource.requestContent, edgeEvent.source)
+        // dispatch event with token 2 and attributeType2
+        let event2 = createPushToStartEvent(token: token2, attributeType: attributeType2)
+        simulateEventWithSharedStates(event2)
 
-        // verify edge event contains both tokens in the array
+        // there should be two edge events dispatched
+        XCTAssertEqual(2, mockRuntime.dispatchedEvents.count)
+        let edgeEvent2 = mockRuntime.dispatchedEvents[1]
+        XCTAssertEqual(EventType.edge, edgeEvent2.type)
+        XCTAssertEqual(EventSource.requestContent, edgeEvent2.source)
+
+        // verify edge event for token 2 contains both tokens in the array
         let expected = """
         {
           "xdm": {
@@ -112,14 +112,14 @@ class LiveActivityTests: XCTestCase, AnyCodableAsserts {
         }
         """
 
-        assertExactMatch(expected: expected, actual: edgeEvent, pathOptions: AnyOrderMatch(scope: .subtree))
+        assertExactMatch(expected: expected, actual: edgeEvent2, pathOptions: AnyOrderMatch(scope: .subtree))
 
-        // verify the shared state contains both tokens under their respective attribute types
-        XCTAssertEqual(1, mockRuntime.createdSharedStates.count)
-        let sharedState = mockRuntime.createdSharedStates[0]
-        XCTAssertNotNil(sharedState?[MessagingConstants.SharedState.Messaging.LIVE_ACTIVITY])
+        // verify the final shared state contains both tokens under their respective attribute types
+        XCTAssertEqual(2, mockRuntime.createdSharedStates.count)
+        let finalSharedState = mockRuntime.createdSharedStates[1]
+        XCTAssertNotNil(finalSharedState?[MessagingConstants.SharedState.Messaging.LIVE_ACTIVITY])
 
-        if let pushToStartTokens = sharedState?[MessagingConstants.SharedState.Messaging.LIVE_ACTIVITY] as? [String: Any],
+        if let pushToStartTokens = finalSharedState?[MessagingConstants.SharedState.Messaging.LIVE_ACTIVITY] as? [String: Any],
            let tokens = pushToStartTokens[MessagingConstants.SharedState.Messaging.LiveActivity.PUSH_TO_START_TOKENS] as? [String: [String: Any]] {
             XCTAssertEqual(token1, tokens[attributeType1]?["token"] as? String)
             XCTAssertEqual(token2, tokens[attributeType2]?["token"] as? String)
@@ -131,13 +131,12 @@ class LiveActivityTests: XCTestCase, AnyCodableAsserts {
     func test_LiveActivity_PushToStart_NewToken_OverwritesOldToken() {
         let NEW_TOKEN = "newToken"
 
-        // create and dispatch batched event with first token
+        // create and dispatch event with token 1
         let event1 = createPushToStartEvent(token: PUSH_TO_START_TOKEN, attributeType: ATTRIBUTE_TYPE)
         simulateEventWithSharedStates(event1)
-
         mockRuntime.resetDispatchedEventAndCreatedSharedStates()
 
-        // create and dispatch batched event with new token (same attribute type)
+        // create and dispatch event with token 2
         let event2 = createPushToStartEvent(token: NEW_TOKEN, attributeType: ATTRIBUTE_TYPE)
         simulateEventWithSharedStates(event2)
 
@@ -147,48 +146,8 @@ class LiveActivityTests: XCTestCase, AnyCodableAsserts {
     }
 
     func test_LiveActivity_PushToStart_EmptyToken() {
-        // create and dispatch batched event with empty token
+        // create and dispatch event with empty token
         let event = createPushToStartEvent(token: "", attributeType: ATTRIBUTE_TYPE)
-        simulateEventWithSharedStates(event)
-
-        // verify no edge event is dispatched (empty token is skipped)
-        XCTAssertEqual(0, mockRuntime.dispatchedEvents.count)
-
-        // verify no shared state is created
-        XCTAssertEqual(0, mockRuntime.createdSharedStates.count)
-    }
-
-    func test_LiveActivity_PushToStart_EmptyBatchedTokensArray() {
-        // create batched event with empty tokens array
-        let eventData: [String: Any] = [
-            MessagingConstants.Event.Data.Key.LiveActivity.PUSH_TO_START_TOKEN: true,
-            MessagingConstants.Event.Data.Key.LiveActivity.BATCHED_PUSH_TO_START_TOKENS: [] as [[String: String]]
-        ]
-        let event = Event(name: MessagingConstants.Event.Name.LiveActivity.PUSH_TO_START,
-                          type: EventType.messaging,
-                          source: EventSource.requestContent,
-                          data: eventData)
-
-        simulateEventWithSharedStates(event)
-
-        // verify no edge event is dispatched
-        XCTAssertEqual(0, mockRuntime.dispatchedEvents.count)
-
-        // verify no shared state is created
-        XCTAssertEqual(0, mockRuntime.createdSharedStates.count)
-    }
-
-    func test_LiveActivity_PushToStart_MissingBatchedTokensArray() {
-        // create push-to-start event without the batched tokens array
-        let eventData: [String: Any] = [
-            MessagingConstants.Event.Data.Key.LiveActivity.PUSH_TO_START_TOKEN: true
-            // Missing BATCHED_PUSH_TO_START_TOKENS
-        ]
-        let event = Event(name: MessagingConstants.Event.Name.LiveActivity.PUSH_TO_START,
-                          type: EventType.messaging,
-                          source: EventSource.requestContent,
-                          data: eventData)
-
         simulateEventWithSharedStates(event)
 
         // verify no edge event is dispatched
@@ -212,14 +171,10 @@ class LiveActivityTests: XCTestCase, AnyCodableAsserts {
     }
 
     func test_LiveActivity_PushToStart_MissingAttributeType() {
-        // create batched event with token missing attribute type
-        let tokensArray: [[String: String]] = [
-            [MessagingConstants.XDM.Push.TOKEN: PUSH_TO_START_TOKEN]
-            // Missing ATTRIBUTE_TYPE
-        ]
+        // create event without attribute type
         let eventData: [String: Any] = [
             MessagingConstants.Event.Data.Key.LiveActivity.PUSH_TO_START_TOKEN: true,
-            MessagingConstants.Event.Data.Key.LiveActivity.BATCHED_PUSH_TO_START_TOKENS: tokensArray
+            MessagingConstants.XDM.Push.TOKEN: PUSH_TO_START_TOKEN
         ]
         let event = Event(name: MessagingConstants.Event.Name.LiveActivity.PUSH_TO_START,
                           type: EventType.messaging,
@@ -228,7 +183,7 @@ class LiveActivityTests: XCTestCase, AnyCodableAsserts {
 
         simulateEventWithSharedStates(event)
 
-        // verify no edge event is dispatched (token skipped due to missing attribute type)
+        // verify no edge event is dispatched
         XCTAssertEqual(0, mockRuntime.dispatchedEvents.count)
 
         // verify no shared state is created
@@ -236,16 +191,11 @@ class LiveActivityTests: XCTestCase, AnyCodableAsserts {
     }
 
     func test_LiveActivity_PushToStart_InvalidTokenFormat() {
-        // create batched event with invalid token format in the array
-        let tokensArray: [[String: Any]] = [
-            [
-                MessagingConstants.XDM.Push.TOKEN: 123, // Invalid token format (non-string)
-                MessagingConstants.Event.Data.Key.LiveActivity.ATTRIBUTE_TYPE: ATTRIBUTE_TYPE
-            ]
-        ]
+        // create event with invalid token format (non-string)
         let eventData: [String: Any] = [
             MessagingConstants.Event.Data.Key.LiveActivity.PUSH_TO_START_TOKEN: true,
-            MessagingConstants.Event.Data.Key.LiveActivity.BATCHED_PUSH_TO_START_TOKENS: tokensArray
+            MessagingConstants.XDM.Push.TOKEN: 123, // Invalid token format
+            MessagingConstants.Event.Data.Key.LiveActivity.ATTRIBUTE_TYPE: ATTRIBUTE_TYPE
         ]
         let event = Event(name: MessagingConstants.Event.Name.LiveActivity.PUSH_TO_START,
                           type: EventType.messaging,
@@ -254,7 +204,7 @@ class LiveActivityTests: XCTestCase, AnyCodableAsserts {
 
         simulateEventWithSharedStates(event)
 
-        // verify no edge event is dispatched (token skipped due to invalid format)
+        // verify no edge event is dispatched
         XCTAssertEqual(0, mockRuntime.dispatchedEvents.count)
 
         // verify no shared state is created
@@ -611,24 +561,13 @@ class LiveActivityTests: XCTestCase, AnyCodableAsserts {
 
     // MARK: - Helper Methods
 
-    /// Creates a batched push-to-start event with a single token
     private func createPushToStartEvent(token: String, attributeType: String) -> Event {
-        createBatchedPushToStartEvent(tokens: [(token: token, attributeType: attributeType)])
-    }
-
-    /// Creates a batched push-to-start event with multiple tokens
-    private func createBatchedPushToStartEvent(tokens: [(token: String, attributeType: String)]) -> Event {
-        let tokensArray = tokens.map { tokenData in
-            [
-                MessagingConstants.Event.Data.Key.LiveActivity.ATTRIBUTE_TYPE: tokenData.attributeType,
-                MessagingConstants.XDM.Push.TOKEN: tokenData.token
-            ]
-        }
         let eventData: [String: Any] = [
             MessagingConstants.Event.Data.Key.LiveActivity.PUSH_TO_START_TOKEN: true,
-            MessagingConstants.Event.Data.Key.LiveActivity.BATCHED_PUSH_TO_START_TOKENS: tokensArray
+            MessagingConstants.XDM.Push.TOKEN: token,
+            MessagingConstants.Event.Data.Key.LiveActivity.ATTRIBUTE_TYPE: attributeType
         ]
-        return Event(name: "\(MessagingConstants.Event.Name.LiveActivity.PUSH_TO_START) (Batched)",
+        return Event(name: MessagingConstants.Event.Name.LiveActivity.PUSH_TO_START,
                      type: EventType.messaging,
                      source: EventSource.requestContent,
                      data: eventData)
